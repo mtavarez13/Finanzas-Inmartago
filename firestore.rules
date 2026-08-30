@@ -55,7 +55,7 @@ service cloud.firestore {
     function isValidUser(data) {
       return data.keys().hasAll(['uid', 'email', 'role']) &&
              data.uid is string && data.email is string &&
-             data.role in ['Admin General', 'Admin', 'Operador'] &&
+             data.role in ['Admin General', 'Admin', 'Operador', 'Repartidor', 'Franquicia'] &&
              (!('enabledModules' in data) || data.enabledModules is list) &&
              (!('sede' in data) || data.sede is string);
     }
@@ -123,10 +123,22 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    match /franchises/{franchiseId} {
+      allow read: if isAuthenticated();
+      allow create, update: if isAuthenticated() && (isAdmin() || isSedeOperador(request.resource.data.assignedSede));
+      allow delete: if isAdmin();
+    }
+
+    match /delivery_drivers/{driverId} {
+      allow read: if isAuthenticated();
+      allow create, update: if isAuthenticated() && (isAdmin() || isSedeOperador(request.resource.data.assignedSede));
+      allow delete: if isAdmin();
+    }
+
     match /packages/{packageId} {
-      allow read: if isAuthenticated() && (isAdmin() || getSede() == resource.data.sede);
-      allow create: if isAuthenticated() && isValidPackage(request.resource.data) && (isAdmin() || getSede() == request.resource.data.sede);
-      allow update: if isAuthenticated() && isValidPackage(request.resource.data) && (isAdmin() || getSede() == resource.data.sede);
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidPackage(request.resource.data);
+      allow update: if isAuthenticated();
       allow delete: if isAdmin();
     }
 
@@ -149,6 +161,21 @@ service cloud.firestore {
       allow create: if isAuthenticated() && isValidProvider(request.resource.data) && (isAdmin() || getSede() == request.resource.data.sede);
       allow update: if isAuthenticated() && isValidProvider(request.resource.data) && (isAdmin() || getSede() == resource.data.sede);
       allow delete: if isAdmin();
+    }
+
+    match /carrier_integrations/{integrationId} {
+      allow read: if isAuthenticated();
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /api_keys/{keyId} {
+      allow read, create, update, delete: if isAdmin();
+    }
+
+    match /api_logs/{logId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() || true; // Server or authenticated users
+      allow update, delete: if isAdmin();
     }
   }
 }

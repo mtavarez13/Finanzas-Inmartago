@@ -8,7 +8,7 @@ import firebaseConfig from '../../firebase-applet-config.json';
 // Initialize secondary app for user creation to avoid logging out current admin
 const secondaryApp = getApps().length > 1 ? getApp('Secondary') : initializeApp(firebaseConfig, 'Secondary');
 const secondaryAuth = getAuth(secondaryApp);
-import { UserProfile, Branch, Module } from '../types';
+import { UserProfile, Branch, Module, Franchise, DeliveryDriver } from '../types';
 import { Card, Button, Input, Badge, cn } from './ui';
 import { 
   Users, 
@@ -24,7 +24,11 @@ import {
   MessageSquare,
   Receipt,
   Package,
-  Calculator
+  Calculator,
+  Zap,
+  Store,
+  Truck,
+  Smartphone
 } from 'lucide-react';
 
 const MODULE_ICONS: Record<Module, any> = {
@@ -33,7 +37,11 @@ const MODULE_ICONS: Record<Module, any> = {
   inventory: Package,
   cash: Calculator,
   branches: Building2,
-  packages: Receipt
+  packages: Receipt,
+  'api-panel': Zap,
+  franchises: Store,
+  'delivery-drivers': Truck,
+  'driver-portal': Smartphone
 };
 
 const MODULE_LABELS: Record<Module, string> = {
@@ -42,25 +50,36 @@ const MODULE_LABELS: Record<Module, string> = {
   inventory: 'Inventario',
   cash: 'Cierre de Caja',
   branches: 'Sucursales',
-  packages: 'Paquetes'
+  packages: 'Paquetes & Facturación',
+  'api-panel': 'Conexión APIs & 3PL',
+  franchises: 'Franquicias & Puntos',
+  'delivery-drivers': 'Repartidores Última Milla',
+  'driver-portal': 'App Móvil Repartidor'
 };
 
 export default function UserManagement({ profile }: { profile: UserProfile }) {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [branches, setBranches] = useState<Branch[]>([]);
+  const [franchises, setFranchises] = useState<Franchise[]>([]);
+  const [drivers, setDrivers] = useState<DeliveryDriver[]>([]);
   const [loading, setLoading] = useState(true);
   const [editingId, setEditingId] = useState<string | null>(null);
+  
   const [formData, setFormData] = useState<{
     email: string;
     password?: string;
-    role: 'Admin General' | 'Admin' | 'Operador';
+    role: 'Admin General' | 'Admin' | 'Operador' | 'Repartidor' | 'Franquicia';
     sede: string;
+    franchiseId?: string;
+    driverId?: string;
     enabledModules: Module[];
   }>({
     email: '',
     password: '',
     role: 'Operador',
     sede: '',
+    franchiseId: '',
+    driverId: '',
     enabledModules: ['whatsapp']
   });
 
@@ -80,11 +99,40 @@ export default function UserManagement({ profile }: { profile: UserProfile }) {
       setBranches(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Branch)));
     });
 
+    const unsubscribeFranchises = onSnapshot(collection(db, 'franchises'), (snapshot) => {
+      setFranchises(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Franchise)));
+    });
+
+    const unsubscribeDrivers = onSnapshot(collection(db, 'delivery_drivers'), (snapshot) => {
+      setDrivers(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as DeliveryDriver)));
+    });
+
     return () => {
       unsubscribeUsers();
       unsubscribeBranches();
+      unsubscribeFranchises();
+      unsubscribeDrivers();
     };
   }, []);
+
+  const handleRoleChange = (newRole: 'Admin General' | 'Admin' | 'Operador' | 'Repartidor' | 'Franquicia') => {
+    let defaultModules: Module[] = [];
+    if (newRole === 'Admin General' || newRole === 'Admin') {
+      defaultModules = ['whatsapp', 'accounting', 'inventory', 'cash', 'branches', 'packages', 'api-panel', 'franchises', 'delivery-drivers', 'driver-portal'];
+    } else if (newRole === 'Repartidor') {
+      defaultModules = ['driver-portal'];
+    } else if (newRole === 'Franquicia') {
+      defaultModules = ['packages', 'inventory'];
+    } else {
+      defaultModules = ['whatsapp', 'packages', 'cash', 'inventory'];
+    }
+
+    setFormData(prev => ({
+      ...prev,
+      role: newRole,
+      enabledModules: defaultModules
+    }));
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -106,7 +154,6 @@ export default function UserManagement({ profile }: { profile: UserProfile }) {
             if (!idToken) throw new Error('No se pudo obtener el token de autenticación.');
 
             if (existingUser?.uid) {
-              // Update existing Auth account
               const response = await fetch('/api/admin/update-password', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -122,17 +169,14 @@ export default function UserManagement({ profile }: { profile: UserProfile }) {
                 throw new Error(result.error || 'Error al actualizar la contraseña en el servidor.');
               }
             } else {
-              // Create new Auth account for existing Firestore profile
               const userCredential = await createUserWithEmailAndPassword(secondaryAuth, formData.email, password);
               const user = userCredential.user;
               
-              // Link UID to the existing Firestore document
               await updateDoc(doc(db, 'users', editingId), {
                 uid: user.uid,
                 updatedAt: new Date().toISOString()
               });
             }
-            console.log('Contraseña gestionada correctamente.');
           } catch (pwError: any) {
             console.error('Error managing password:', pwError);
             alert('El perfil se actualizó, pero hubo un error al gestionar la contraseña: ' + pwError.message);
@@ -144,7 +188,6 @@ export default function UserManagement({ profile }: { profile: UserProfile }) {
           return;
         }
 
-        // Check if user already exists
         const q = query(collection(db, 'users'), where('email', '==', formData.email));
         const existing = await getDocs(q);
         if (!existing.empty) {
@@ -152,11 +195,9 @@ export default function UserManagement({ profile }: { profile: UserProfile }) {
           return;
         }
 
-        // Create user in Firebase Auth using secondary app
         const userCredential = await createUserWithEmailAndPassword(secondaryAuth, formData.email, formData.password);
         const user = userCredential.user;
 
-        // Create profile in Firestore
         const { password: _, ...profileData } = formData;
         await setDoc(doc(db, 'users', user.uid), {
           ...profileData,
@@ -178,7 +219,9 @@ export default function UserManagement({ profile }: { profile: UserProfile }) {
       password: '',
       role: 'Operador',
       sede: branches[0]?.nombre || '',
-      enabledModules: ['whatsapp']
+      franchiseId: '',
+      driverId: '',
+      enabledModules: ['whatsapp', 'packages', 'cash', 'inventory']
     });
   };
 
@@ -188,6 +231,8 @@ export default function UserManagement({ profile }: { profile: UserProfile }) {
       email: user.email,
       role: user.role,
       sede: user.sede || '',
+      franchiseId: user.franchiseId || '',
+      driverId: user.driverId || '',
       enabledModules: user.enabledModules || []
     });
   };
@@ -210,11 +255,11 @@ export default function UserManagement({ profile }: { profile: UserProfile }) {
   };
 
   return (
-    <div className="p-8 space-y-8">
+    <div className="p-4 sm:p-8 space-y-8 max-w-7xl mx-auto">
       <header className="flex items-center justify-between">
         <div>
-          <h1 className="text-3xl font-bold text-zinc-900">Gestión de Usuarios</h1>
-          <p className="text-zinc-500">Administra el acceso y permisos de tu personal.</p>
+          <h1 className="text-3xl font-bold text-zinc-900">Gestión de Usuarios y Roles</h1>
+          <p className="text-zinc-500 text-sm">Administra credenciales, accesos de administradores, operadores, franquicias y repartidores.</p>
         </div>
       </header>
 
@@ -234,6 +279,7 @@ export default function UserManagement({ profile }: { profile: UserProfile }) {
               placeholder="usuario@gmail.com"
               type="email"
               disabled={!!editingId}
+              required
             />
 
             <Input 
@@ -244,21 +290,24 @@ export default function UserManagement({ profile }: { profile: UserProfile }) {
               type="password"
             />
 
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="flex flex-col gap-1.5">
                 <label className="text-xs font-bold text-zinc-500 uppercase">Rol</label>
                 <select 
                   value={formData.role}
-                  onChange={e => setFormData({ ...formData, role: e.target.value as any })}
-                  className="px-3 py-2 rounded-lg border border-zinc-200 text-sm focus:ring-2 focus:ring-emerald-500/20 outline-none"
+                  onChange={e => handleRoleChange(e.target.value as any)}
+                  className="px-3 py-2 rounded-lg border border-zinc-200 text-sm focus:ring-2 focus:ring-emerald-500/20 outline-none font-medium"
                 >
                   <option value="Operador">Operador</option>
+                  <option value="Repartidor">Repartidor (Delivery)</option>
+                  <option value="Franquicia">Franquicia (Punto Retiro)</option>
                   <option value="Admin">Admin (Sucursal)</option>
                   <option value="Admin General">Admin General (Global)</option>
                 </select>
               </div>
+
               <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-bold text-zinc-500 uppercase">Sucursal</label>
+                <label className="text-xs font-bold text-zinc-500 uppercase">Sucursal Base</label>
                 <select 
                   value={formData.sede}
                   onChange={e => setFormData({ ...formData, sede: e.target.value })}
@@ -272,9 +321,49 @@ export default function UserManagement({ profile }: { profile: UserProfile }) {
               </div>
             </div>
 
-            <div className="space-y-3">
+            {/* If Repartidor, link to delivery driver profile */}
+            {formData.role === 'Repartidor' && (
+              <div className="flex flex-col gap-1.5 p-3 bg-blue-50/50 rounded-xl border border-blue-200">
+                <label className="text-xs font-bold text-blue-900 uppercase flex items-center gap-1">
+                  <Truck size={14} className="text-blue-600" />
+                  Vincular Perfil de Repartidor
+                </label>
+                <select
+                  value={formData.driverId}
+                  onChange={e => setFormData({ ...formData, driverId: e.target.value })}
+                  className="px-3 py-2 rounded-lg border border-blue-200 text-sm bg-white focus:ring-2 focus:ring-blue-500/20 outline-none"
+                >
+                  <option value="">Seleccionar repartidor...</option>
+                  {drivers.map(d => (
+                    <option key={d.id} value={d.id}>{d.name} ({d.assignedSede} • Placa: {d.vehiclePlate || 'N/A'})</option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {/* If Franquicia, link to franchise profile */}
+            {formData.role === 'Franquicia' && (
+              <div className="flex flex-col gap-1.5 p-3 bg-purple-50/50 rounded-xl border border-purple-200">
+                <label className="text-xs font-bold text-purple-900 uppercase flex items-center gap-1">
+                  <Store size={14} className="text-purple-600" />
+                  Vincular Franquicia / Punto
+                </label>
+                <select
+                  value={formData.franchiseId}
+                  onChange={e => setFormData({ ...formData, franchiseId: e.target.value })}
+                  className="px-3 py-2 rounded-lg border border-purple-200 text-sm bg-white focus:ring-2 focus:ring-purple-500/20 outline-none"
+                >
+                  <option value="">Seleccionar franquicia...</option>
+                  {franchises.map(f => (
+                    <option key={f.id} value={f.id}>{f.name} ({f.code} • {f.city})</option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="space-y-2">
               <label className="text-xs font-bold text-zinc-500 uppercase">Módulos Habilitados</label>
-              <div className="grid grid-cols-1 gap-2">
+              <div className="grid grid-cols-1 gap-1.5 max-h-56 overflow-y-auto pr-1">
                 {(Object.keys(MODULE_LABELS) as Module[]).map(module => {
                   const Icon = MODULE_ICONS[module];
                   const isEnabled = formData.enabledModules.includes(module);
@@ -284,26 +373,26 @@ export default function UserManagement({ profile }: { profile: UserProfile }) {
                       type="button"
                       onClick={() => toggleModule(module)}
                       className={cn(
-                        "flex items-center justify-between p-3 rounded-xl border transition-all text-left",
+                        "flex items-center justify-between p-2.5 rounded-xl border transition-all text-left text-xs",
                         isEnabled 
-                          ? "bg-emerald-50 border-emerald-200 text-emerald-700" 
-                          : "bg-white border-zinc-100 text-zinc-500 hover:bg-zinc-50"
+                          ? "bg-emerald-50 border-emerald-300 text-emerald-800 font-semibold" 
+                          : "bg-white border-zinc-200 text-zinc-500 hover:bg-zinc-50"
                       )}
                     >
-                      <div className="flex items-center gap-3">
-                        <Icon size={18} />
-                        <span className="text-sm font-medium">{MODULE_LABELS[module]}</span>
+                      <div className="flex items-center gap-2.5">
+                        <Icon size={16} />
+                        <span>{MODULE_LABELS[module]}</span>
                       </div>
-                      {isEnabled ? <CheckCircle2 size={18} /> : <XCircle size={18} className="opacity-20" />}
+                      {isEnabled ? <CheckCircle2 size={16} className="text-emerald-600" /> : <XCircle size={16} className="opacity-20" />}
                     </button>
                   );
                 })}
               </div>
             </div>
 
-            <div className="pt-4 flex gap-2">
-              <Button type="submit" className="flex-1">
-                {editingId ? 'Actualizar' : 'Crear Usuario'}
+            <div className="pt-2 flex gap-2">
+              <Button type="submit" className="flex-1 font-bold">
+                {editingId ? 'Actualizar Usuario' : 'Crear Usuario'}
               </Button>
               {editingId && (
                 <Button variant="outline" onClick={resetForm}>Cancelar</Button>
@@ -314,8 +403,8 @@ export default function UserManagement({ profile }: { profile: UserProfile }) {
 
         {/* List Section */}
         <Card className="lg:col-span-2 flex flex-col">
-          <div className="p-6 border-b border-zinc-100">
-            <h2 className="font-bold text-zinc-900">Usuarios Registrados</h2>
+          <div className="p-6 border-b border-zinc-100 flex items-center justify-between">
+            <h2 className="font-bold text-zinc-900">Usuarios Registrados ({users.length})</h2>
           </div>
 
           <div className="overflow-x-auto">
@@ -330,11 +419,11 @@ export default function UserManagement({ profile }: { profile: UserProfile }) {
               </thead>
               <tbody className="divide-y divide-zinc-100">
                 {users.map(user => (
-                  <tr key={(user as any).id} className="hover:bg-zinc-50 transition-all">
+                  <tr key={(user as any).id} className="hover:bg-zinc-50 transition-all text-xs">
                     <td className="px-6 py-4">
                       <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 bg-zinc-100 rounded-full flex items-center justify-center text-zinc-500">
-                          <Mail size={18} />
+                        <div className="w-9 h-9 bg-zinc-100 rounded-full flex items-center justify-center text-zinc-500 shrink-0">
+                          <Mail size={16} />
                         </div>
                         <div>
                           <p className="font-bold text-zinc-900">{user.email}</p>
@@ -343,24 +432,27 @@ export default function UserManagement({ profile }: { profile: UserProfile }) {
                       </div>
                     </td>
                     <td className="px-6 py-4">
-                      <div className="flex flex-col gap-1">
-                        <Badge variant={
-                          user.role === 'Admin General' ? 'secondary' : 
-                          user.role === 'Admin' ? 'secondary' : 
-                          'default'
-                        }>
+                      <div className="flex flex-col gap-1 items-start">
+                        <span className={cn(
+                          "px-2 py-0.5 rounded text-[11px] font-bold",
+                          user.role === 'Admin General' ? "bg-purple-100 text-purple-800" :
+                          user.role === 'Admin' ? "bg-blue-100 text-blue-800" :
+                          user.role === 'Repartidor' ? "bg-emerald-100 text-emerald-800" :
+                          user.role === 'Franquicia' ? "bg-amber-100 text-amber-800" :
+                          "bg-zinc-100 text-zinc-700"
+                        )}>
                           {user.role}
-                        </Badge>
-                        <span className="text-xs text-zinc-500 flex items-center gap-1">
-                          <Building2 size={12} /> {user.sede || 'Sin Sede'}
+                        </span>
+                        <span className="text-[11px] text-zinc-500 flex items-center gap-1">
+                          <Building2 size={11} /> {user.sede || 'Sin Sede'}
                         </span>
                       </div>
                     </td>
                     <td className="px-6 py-4">
                       <div className="flex flex-wrap gap-1">
                         {user.enabledModules?.map(m => (
-                          <div key={m} className="p-1 bg-emerald-50 text-emerald-600 rounded" title={MODULE_LABELS[m]}>
-                            {React.createElement(MODULE_ICONS[m], { size: 14 })}
+                          <div key={m} className="p-1 bg-emerald-50 text-emerald-700 rounded border border-emerald-200/50" title={MODULE_LABELS[m] || m}>
+                            {React.createElement(MODULE_ICONS[m] || Package, { size: 13 })}
                           </div>
                         ))}
                       </div>
@@ -369,15 +461,17 @@ export default function UserManagement({ profile }: { profile: UserProfile }) {
                       <div className="flex items-center justify-end gap-2">
                         <button 
                           onClick={() => handleEdit(user)}
-                          className="p-2 text-zinc-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition-all"
+                          className="p-1.5 text-zinc-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition-all"
+                          title="Editar"
                         >
-                          <Edit2 size={18} />
+                          <Edit2 size={16} />
                         </button>
                         <button 
                           onClick={() => handleDelete((user as any).id)}
-                          className="p-2 text-zinc-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all"
+                          className="p-1.5 text-zinc-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all"
+                          title="Eliminar"
                         >
-                          <Trash2 size={18} />
+                          <Trash2 size={16} />
                         </button>
                       </div>
                     </td>

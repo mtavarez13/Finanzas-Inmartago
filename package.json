@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
+    "start": "tsx server.ts",
     "preview": "vite preview",
+    "deploy:hosting": "npm run build && firebase deploy --only hosting",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit"
   },
